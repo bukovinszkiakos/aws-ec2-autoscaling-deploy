@@ -1,3 +1,4 @@
+
 #!/usr/bin/env bash
 # Configures GitHub repository Variables and the production environment after
 # the Beacon bootstrap Terraform stack has been applied.
@@ -36,7 +37,15 @@ done
 step "Validating AWS credentials"
 aws sts get-caller-identity --output text >/dev/null 2>&1 \
   || fail "AWS credentials not configured or invalid. Run: aws configure"
+
+AWS_ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)" \
+  || fail "Could not determine AWS Account ID."
+
+[[ "$AWS_ACCOUNT_ID" == "905030436561" ]] \
+  || fail "Wrong AWS account: $AWS_ACCOUNT_ID"
+
 ok "AWS credentials valid"
+ok "AWS Account ID: $AWS_ACCOUNT_ID"
 
 # ── GitHub CLI authentication ─────────────────────────────────────────────────
 step "Validating GitHub CLI"
@@ -48,7 +57,12 @@ ok "GitHub CLI authenticated"
 step "Checking bootstrap configuration"
 [ -f "bootstrap/terraform.tfvars" ] \
   || fail "bootstrap/terraform.tfvars not found. Copy bootstrap/terraform.tfvars.example, set create_oidc_provider = true, and rerun."
+
+grep -Eq '^[[:space:]]*create_oidc_provider[[:space:]]*=[[:space:]]*true([[:space:]]*(#.*)?)?$' bootstrap/terraform.tfvars \
+  || fail "create_oidc_provider must be true in bootstrap/terraform.tfvars."
+
 ok "bootstrap/terraform.tfvars present"
+ok "create_oidc_provider = true"
 
 # ── Terraform init ────────────────────────────────────────────────────────────
 if [ ! -d "bootstrap/.terraform" ]; then
@@ -59,7 +73,7 @@ fi
 # ── Detect whether bootstrap has been applied ─────────────────────────────────
 step "Checking bootstrap Terraform state"
 ROLE_ARN="$(terraform -chdir=bootstrap output -raw github_actions_role_arn 2>/dev/null)" || true
-[[ "$ROLE_ARN" == "arn:aws:iam::554422868760:role/beacon-github-actions" ]] || ROLE_ARN=""
+[[ "$ROLE_ARN" == "arn:aws:iam::${AWS_ACCOUNT_ID}:role/beacon-github-actions" ]] || ROLE_ARN=""
 
 # ── Phase 1: not yet applied ───────────────────────────────────────────────────
 if [ -z "$ROLE_ARN" ]; then
@@ -90,7 +104,7 @@ ok "Bootstrap state found"
 
 step "Reading Terraform outputs"
 STATE_BUCKET="$(terraform -chdir=bootstrap output -raw state_bucket_name)"
-[[ "$STATE_BUCKET" == "beacon-tfstate-554422868760" ]] || fail "state_bucket_name output is unexpected or missing (got: ${STATE_BUCKET}); re-run after a successful terraform apply."
+[[ "$STATE_BUCKET" == "beacon-tfstate-${AWS_ACCOUNT_ID}" ]] || fail "state_bucket_name output is unexpected or missing (got: ${STATE_BUCKET}); re-run after a successful terraform apply."
 ECR_REPO="$(terraform -chdir=bootstrap output -raw ecr_repository_name)"
 [[ "$ECR_REPO" == "beacon-api" ]] || fail "ecr_repository_name output is unexpected or missing (got: ${ECR_REPO}); re-run after a successful terraform apply."
 ok "github_actions_role_arn  ->  $ROLE_ARN"
