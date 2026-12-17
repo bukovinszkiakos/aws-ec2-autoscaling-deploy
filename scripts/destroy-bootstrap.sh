@@ -1,19 +1,20 @@
+
 #!/usr/bin/env bash
 # Final teardown of the Beacon project bootstrap infrastructure.
 # Run only after the main application stack has been destroyed via the Destroy workflow.
 #
 # Removes:  ECR beacon-api, IAM beacon-github-actions + attached policies,
-#           S3 beacon-tfstate-554422868760 (all object versions and delete markers).
+#           S3 beacon-tfstate-905030436561 (all object versions and delete markers).
 # Preserves: GitHub OIDC provider token.actions.githubusercontent.com
-#             (it is a data-source lookup — not owned by this Terraform stack,
-#             never created or deleted by terraform apply/destroy).
+#             (must be removed from Terraform state before running this script
+#              if currently managed by the bootstrap stack).
 
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-BUCKET="beacon-tfstate-554422868760"
+BUCKET="beacon-tfstate-905030436561"
 export AWS_DEFAULT_REGION="eu-central-1"
 
 # ── Prerequisites ─────────────────────────────────────────────────────────────
@@ -26,8 +27,8 @@ done
 
 ACTUAL=$(aws sts get-caller-identity --query Account --output text) \
   || { echo "Error: AWS credentials not configured or invalid." >&2; exit 1; }
-[ "$ACTUAL" = "554422868760" ] \
-  || { echo "Error: Wrong AWS account ($ACTUAL). Expected 554422868760." >&2; exit 1; }
+[ "$ACTUAL" = "905030436561" ] \
+  || { echo "Error: Wrong AWS account ($ACTUAL). Expected 905030436561." >&2; exit 1; }
 
 # ── Verify the main stack has been destroyed ──────────────────────────────────
 
@@ -50,20 +51,23 @@ print(sum(1 for r in s.get('resources', []) if r.get('mode') == 'managed'))
   || { echo "Error: Main stack still has $MANAGED resource(s). Run the Destroy workflow first." >&2; exit 1; }
 echo "[OK] Main Terraform state is empty."
 
-# ── Verify bootstrap state file exists ───────────────────────────────────────
+# ── Verify bootstrap state file exists ────────────────────────────────────────
 
 [ -f "bootstrap/terraform.tfstate" ] \
   || { echo "Error: bootstrap/terraform.tfstate not found. Run from the repository root." >&2; exit 1; }
 
 # ── Verify OIDC provider is not managed by this stack ────────────────────────
-# If create_oidc_provider were true in terraform.tfvars, terraform destroy would
-# delete the shared GitHub OIDC provider. Abort rather than proceed unsafely.
+# The shared OIDC provider must be preserved.
+# If it is currently managed by Terraform, remove it from state first.
+# The script aborts rather than risking its deletion.
 
 BOOTSTRAP_RESOURCES=$(terraform -chdir=bootstrap state list) \
   || { echo "Error: Failed to read bootstrap Terraform state." >&2; exit 1; }
 if echo "$BOOTSTRAP_RESOURCES" | grep -q '^aws_iam_openid_connect_provider\.github'; then
   echo "Error: aws_iam_openid_connect_provider.github is a managed resource in the bootstrap state." >&2
-  echo "       Set create_oidc_provider = false in terraform.tfvars before running this script." >&2
+  echo "       Set create_oidc_provider = false in terraform.tfvars." >&2
+  echo "       Then run:" >&2
+  echo "       terraform -chdir=bootstrap state rm 'aws_iam_openid_connect_provider.github[0]'" >&2
   exit 1
 fi
 echo "[OK] OIDC provider is not managed by this stack."
